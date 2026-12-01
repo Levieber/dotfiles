@@ -23,6 +23,9 @@ $IS_MACOS && [[ -f ~/.zsh/homebrew.zsh ]] && source ~/.zsh/homebrew.zsh
 # Starship Configuration
 [[ -f ~/.zsh/starship.zsh ]] && source ~/.zsh/starship.zsh
 
+# Load WSL specific configuration
+$IS_WSL && [[ -f ~/.zsh/wsl.zsh ]] && source ~/.zsh/wsl.zsh
+
 # Fix WSL2 interop
 $IS_WSL && [[ -f ~/.zsh/wsl2fix.zsh ]] && source ~/.zsh/wsl2fix.zsh
 
