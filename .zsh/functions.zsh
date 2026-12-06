@@ -265,6 +265,20 @@ uninstall() {
   fi
 }
 
+# Print the pid of the running session that holds a worktree lock, or nothing when the lock is
+# stale. Claude Code locks the worktrees it creates while its session runs, with the reason
+# "claude session <name> (pid <pid> start <starttime>)". The start time (field 22 of
+# /proc/<pid>/stat) tells a live session from a reused pid.
+_wt_lock_pid() {
+  local pid start
+  pid=$(print -r -- "$1" | sed -nE 's/.*\(pid ([0-9]+) start ([0-9]+)\).*/\1/p')
+  start=$(print -r -- "$1" | sed -nE 's/.*\(pid ([0-9]+) start ([0-9]+)\).*/\2/p')
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null &&
+    [[ -z "$start" || ! -r /proc/$pid/stat || $(awk '{ print $22 }' /proc/$pid/stat) == "$start" ]]; then
+    print -r -- "$pid"
+  fi
+}
+
 # Merge a worktree's branch into the main checkout's current branch, then remove the worktree
 # and delete the branch. Run it from anywhere inside the repository.
 #   wtmerge                  pick the worktree with fzf
@@ -337,28 +351,21 @@ wtmerge() {
     return 1
   fi
 
-  # A locked worktree can't be removed. Claude Code locks the ones it creates while its session
-  # runs, with the reason "claude session <name> (pid <pid> start <starttime>)". The start time
-  # (field 22 of /proc/<pid>/stat) tells a live session from a reused pid.
+  # A locked worktree can't be removed; unlock it unless a running session still holds it.
   local lock
   lock=$(git -C "$main" worktree list --porcelain | awk -v wt="$wt_path" '
     /^worktree / { path = substr($0, 10) }
     /^locked/    { if (path == wt) print (length($0) > 7 ? substr($0, 8) : "(no reason)") }
   ')
   if [[ -n "$lock" && "$keep" == false ]]; then
-    local pid start live=false
-    pid=$(print -r -- "$lock" | sed -nE 's/.*\(pid ([0-9]+) start ([0-9]+)\).*/\1/p')
-    start=$(print -r -- "$lock" | sed -nE 's/.*\(pid ([0-9]+) start ([0-9]+)\).*/\2/p')
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null &&
-      [[ -z "$start" || ! -r /proc/$pid/stat || $(awk '{ print $22 }' /proc/$pid/stat) == "$start" ]]; then
-      live=true
-    fi
-    if [[ "$live" == true && "$force" == false ]]; then
+    local pid
+    pid=$(_wt_lock_pid "$lock")
+    if [[ -n "$pid" && "$force" == false ]]; then
       echo "wtmerge: $wt_path is locked by a running session: $lock" >&2
       echo "  Exit that session (pid $pid) first, or rerun with -f to unlock it anyway." >&2
       return 1
     fi
-    [[ "$live" == true ]] && echo "Unlocking $wt_path (held by running pid $pid)." ||
+    [[ -n "$pid" ]] && echo "Unlocking $wt_path (held by running pid $pid)." ||
       echo "Unlocking $wt_path (stale lock: $lock)."
     git -C "$main" worktree unlock "$wt_path" || return 1
   fi
@@ -380,4 +387,187 @@ wtmerge() {
   # Ignored files (node_modules, build output) don't block the removal; untracked ones do.
   git -C "$main" worktree remove "$wt_path" && git -C "$main" branch -d "$branch" &&
     echo "Merged $branch into $target, removed $wt_path and deleted the branch."
+}
+
+# Remove worktrees picked in fzf (tab marks several), then delete their branches when they're
+# merged into the main checkout's current branch. Run it from anywhere inside the repository.
+#   wtrm             pick the worktrees with fzf
+#   wtrm <query>     start fzf filtered by <query>
+#   wtrm -m          list only the worktrees whose branch is already merged
+#   wtrm -f          also remove dirty worktrees and ones a running session holds
+#   wtrm -D          delete the branches even when they aren't merged
+#   wtrm -k          keep the branches
+#   wtrm -y          don't ask before removing
+wtrm() {
+  local force=false force_branch=false keep_branch=false merged_only=false yes=false
+  while [[ "$1" == -* ]]; do
+    case "$1" in
+    -h | --help)
+      echo "Usage: wtrm [-m] [-f] [-D|-k] [-y] [QUERY]"
+      echo "Pick git worktrees with fzf (tab marks several) and remove them and their merged branches."
+      echo "  -m, --merged        list only worktrees whose branch is merged into the main checkout"
+      echo "  -f, --force         remove worktrees with uncommitted changes, and unlock ones a running session holds"
+      echo "  -D, --force-branch  delete the branches even when they aren't merged"
+      echo "  -k, --keep-branch   keep the branches"
+      echo "  -y, --yes           don't ask before removing"
+      return 0
+      ;;
+    -m | --merged) merged_only=true ;;
+    -f | --force) force=true ;;
+    -D | --force-branch) force_branch=true ;;
+    -k | --keep-branch) keep_branch=true ;;
+    -y | --yes) yes=true ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      echo "wtrm: unknown option $1" >&2
+      return 1
+      ;;
+    esac
+    shift
+  done
+
+  if ! if_exists fzf; then
+    echo "wtrm: fzf is not installed" >&2
+    return 1
+  fi
+
+  local main target
+  main=$(git worktree list --porcelain 2>/dev/null | awk 'NR == 1 { print substr($0, 10) }')
+  if [[ -z "$main" ]]; then
+    echo "wtrm: not inside a git repository" >&2
+    return 1
+  fi
+  target=$(git -C "$main" branch --show-current)
+
+  # Every worktree except the main checkout, as "<path> <branch> <head> <lock reason>" separated by
+  # \x1f (a tab is whitespace to `read`, which would merge empty fields). "-" marks an empty field.
+  local -A branch_of lock_of head_of
+  local -a paths
+  local wt_path branch head lock
+  while IFS=$'\x1f' read -r wt_path branch head lock; do
+    paths+=("$wt_path")
+    branch_of[$wt_path]=$branch head_of[$wt_path]=$head lock_of[$wt_path]=$lock
+  done < <(git -C "$main" worktree list --porcelain | awk '
+    function flush() { if (++n > 1) printf "%s\x1f%s\x1f%s\x1f%s\n", path, branch, head, lock }
+    /^worktree / { if (path != "") flush(); path = substr($0, 10); branch = "-"; head = "-"; lock = "-" }
+    /^HEAD /     { head = substr($0, 6, 7) }
+    /^branch /   { branch = substr($0, 19) }
+    /^locked/    { lock = length($0) > 7 ? substr($0, 8) : "(no reason)" }
+    END          { if (path != "") flush() }
+  ')
+  if (( ${#paths} == 0 )); then
+    echo "wtrm: no worktrees besides $main" >&2
+    return 1
+  fi
+
+  # One fzf line per worktree: the path (hidden, handed back on enter), then branch, tags and path.
+  local -a lines tags
+  local label merged tag_text
+  for wt_path in "${paths[@]}"; do
+    branch=${branch_of[$wt_path]}
+    merged=false
+    [[ "$branch" != "-" && -n "$target" && "$branch" != "$target" ]] &&
+      git -C "$main" merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$target" 2>/dev/null &&
+      merged=true
+    [[ "$merged_only" == true && "$merged" == false ]] && continue
+
+    tags=()
+    [[ "$merged" == true ]] && tags+=(merged)
+    if [[ ! -d "$wt_path" ]]; then
+      tags+=(missing)
+    elif [[ -n $(git -C "$wt_path" status --porcelain 2>/dev/null) ]]; then
+      tags+=(dirty)
+    fi
+    [[ "${lock_of[$wt_path]}" != "-" ]] && tags+=(locked)
+
+    # Pad the plain text, then color it: escape codes would count toward the width.
+    [[ "$branch" == "-" ]] && label="(detached ${head_of[$wt_path]})" || label=$branch
+    label=$(printf '%-40s' "$label")
+    tag_text=$(printf '%-21s' "${(j: :)tags}")
+    tag_text=${tag_text//merged/$'\e[32mmerged\e[0m'}
+    tag_text=${tag_text//missing/$'\e[35mmissing\e[0m'}
+    tag_text=${tag_text//dirty/$'\e[31mdirty\e[0m'}
+    tag_text=${tag_text//locked/$'\e[33mlocked\e[0m'}
+    lines+=("$wt_path"$'\t'$'\e[1;34m'"$label"$'\e[0m '"$tag_text "$'\e[2m'"${wt_path/#$HOME/~}"$'\e[0m')
+  done
+  if (( ${#lines} == 0 )); then
+    echo "wtrm: no merged worktrees${target:+ in $target}" >&2
+    return 1
+  fi
+
+  local picked
+  picked=$(print -rl -- "${lines[@]}" | fzf --multi --ansi --height=60% --reverse \
+    --delimiter=$'\t' --with-nth=2.. --query="$*" --prompt="remove worktree> " \
+    --header="tab: mark  ctrl-a: mark all  enter: remove marked" --bind=ctrl-a:toggle-all \
+    --preview-window=right,55% \
+    --preview="git -C {1} -c color.status=always status --short --branch 2>/dev/null || echo 'directory is missing'; echo; git -C {1} log --oneline --color=always -15 HEAD${target:+ --not ${(q)target}} 2>/dev/null") ||
+    return 0
+  local -a selected=("${(@f)$(print -r -- "$picked" | cut -f1)}")
+
+  echo "Removing:"
+  for wt_path in "${selected[@]}"; do
+    branch=${branch_of[$wt_path]}
+    echo "  ${wt_path/#$HOME/~}  ($([[ "$branch" == "-" ]] && echo "detached" || echo "$branch"))"
+  done
+  if [[ "$yes" == false ]]; then
+    read -q "?Remove ${#selected} worktree(s)? [y/N] " || {
+      echo
+      return 1
+    }
+    echo
+  fi
+
+  local -a remove_flags
+  [[ "$force" == true ]] && remove_flags=(--force)
+  local failed=0 pid out
+  for wt_path in "${selected[@]}"; do
+    branch=${branch_of[$wt_path]} lock=${lock_of[$wt_path]}
+
+    if [[ -d "$wt_path" && "$force" == false && -n $(git -C "$wt_path" status --porcelain 2>/dev/null) ]]; then
+      echo "wtrm: skipped $wt_path: it has uncommitted changes (commit or discard them, or rerun with -f)" >&2
+      ((++failed))
+      continue
+    fi
+    if [[ "$lock" != "-" ]]; then
+      pid=$(_wt_lock_pid "$lock")
+      if [[ -n "$pid" && "$force" == false ]]; then
+        echo "wtrm: skipped $wt_path: a running session holds it (pid $pid); exit it or rerun with -f" >&2
+        ((++failed))
+        continue
+      fi
+      git -C "$main" worktree unlock "$wt_path" || {
+        ((++failed))
+        continue
+      }
+    fi
+
+    # Don't leave the shell in a directory that's about to disappear.
+    [[ "$PWD" == "$wt_path" || "$PWD" == "$wt_path"/* ]] && cd "$main"
+    if [[ -d "$wt_path" ]]; then
+      git -C "$main" worktree remove "${remove_flags[@]}" "$wt_path" || {
+        ((++failed))
+        continue
+      }
+    else
+      # The directory is already gone: drop the stale admin entry.
+      git -C "$main" worktree prune || {
+        ((++failed))
+        continue
+      }
+    fi
+    echo "Removed ${wt_path/#$HOME/~}"
+
+    [[ "$branch" == "-" || "$keep_branch" == true ]] && continue
+    if out=$(git -C "$main" branch -d "$branch" 2>&1); then
+      echo "Deleted branch $branch"
+    elif [[ "$force_branch" == true ]]; then
+      git -C "$main" branch -D "$branch"
+    else
+      echo "Kept branch $branch: ${${(f)out}[1]#error: } (rerun with -D to delete it anyway)"
+    fi
+  done
+  (( failed == 0 ))
 }

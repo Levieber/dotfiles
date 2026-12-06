@@ -35,6 +35,7 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 - `install` / `uninstall`: install or remove a package with brew, apt, pacman, dnf or yum (Homebrew on macOS, apt elsewhere by default). CLI tools belong in mise instead: `mise use -g <tool>`.
 - `sg`: search the code with ripgrep, pick a match in fzf with a bat preview, and open it in Neovim at that line.
 - `wtmerge`: merge a git worktree's branch into the main checkout, then remove the worktree and delete the branch. Pick the worktree with fzf or pass its name; `-k` keeps the worktree, `-f` unlocks one that a running Claude Code session still holds.
+- `wtrm`: pick git worktrees in fzf (tab marks several, with a status and log preview) and remove them, deleting their branches once merged. Tags show which are merged, dirty, locked or missing; `-m` lists only merged ones, `-f` also removes dirty or session-locked ones, `-D` deletes unmerged branches, `-k` keeps branches, `-y` skips the confirmation.
 
 ## Setup
 
