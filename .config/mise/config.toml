@@ -6,7 +6,8 @@ pnpm = "latest"
 python = "latest"
 uv = "latest"
 
-# CLI tools (were Homebrew formulae)
+# CLI tools
+antigravity-cli = "latest"
 awscli = "latest"
 bat = "latest"
 delta = "latest"
