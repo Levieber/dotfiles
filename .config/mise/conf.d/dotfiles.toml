@@ -10,6 +10,8 @@
 "~/.config/bat" = {}
 "~/.config/delta" = {}
 "~/.config/starship.toml" = {}
+# Scripts from bin/, one by one: ~/.local/bin also holds links other installers manage
+"~/.local/bin/issue-order" = { source = "~/dotfiles/bin/issue-order" }
 # Single files: these apps keep state next to their config
 "~/.config/git/config" = {}
 "~/.config/git/ignore" = {}
