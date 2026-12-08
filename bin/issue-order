@@ -1,0 +1,467 @@
+#!/usr/bin/env bun
+// issue-order: list a GitHub repo's open issues in the order to implement them,
+// by a rule each repo configures in .github/issue-order.toml.
+// Needs bun and an authenticated gh. `issue-order --help` for usage.
+
+const CONFIG_PATH = ".github/issue-order.toml";
+const USER_CONFIG_DIR =
+  process.env.ISSUE_ORDER_CONFIG_DIR ?? `${process.env.XDG_CONFIG_HOME ?? `${process.env.HOME}/.config`}/issue-order`;
+const DEFAULT_SERIES_PATTERN = "build order:(.*)";
+
+const HELP = `issue-order: the open issues of a GitHub repo, in the order to implement them.
+
+Usage: issue-order [options]
+
+  -R, --repo OWNER/NAME  The repo (default: the one in the current directory)
+  -n, --next             Print only the number of the next issue (exit 1 if none)
+  -a, --all              Also list the open issues the filter skips, and why
+  -L, --limit N          Show at most N issues
+      --json             Print JSON, for scripts and agents
+  -c, --config FILE      Use this rule file instead of looking one up
+      --print-config     Print the rule in use and where it came from
+      --init             Write a starter ${CONFIG_PATH} in the current repo
+  -h, --help             Show this help
+
+The rule is looked up in this order:
+  1. --config FILE
+  2. ${CONFIG_PATH} in the repo: the checkout's file in the current directory,
+     the default branch's (through the GitHub API) with --repo
+  3. ${USER_CONFIG_DIR}/OWNER/NAME.toml, for repos you can't commit to
+     (the folder is $ISSUE_ORDER_CONFIG_DIR when set)
+  4. The built-in default: every open issue, lowest number first
+
+Rule file (TOML):
+
+  [filter]                       # which open issues can be taken
+  labels = ["ready"]             # must have every one of these
+  exclude_labels = ["blocked"]   # must have none of these
+
+  [[sort]]                       # sort keys, the first one decides first
+  by = "label"                   # rank by the first of these labels it has;
+  labels = ["P1", "P2", "P3"]    # an issue with none comes after
+
+  [[sort]]
+  by = "series"                  # build order: an issue waits for the open issues
+  pattern = "build order:(.*)"   # before it in its series (the #N its body's first
+                                 # match lists, in order); optional, this is the default
+  [[sort]]
+  by = "number"                  # also "created", "updated", "milestone" (due date)
+  order = "asc"                  # or "desc"; "title" sorts alphabetically
+
+The lowest number always breaks the last tie. Labels match case-insensitively.
+`;
+
+const STARTER = `# Order in which to implement this repo's open issues, read by issue-order.
+
+# Which open issues can be taken. Labels match case-insensitively.
+[filter]
+labels = ["ready"]
+exclude_labels = ["in progress", "needs-decision", "blocked"]
+
+# Sort keys, the first one decides first. The lowest number breaks the last tie.
+
+# Priority: P1 first; an issue without one comes after those with one.
+[[sort]]
+by = "label"
+labels = ["P1", "P2", "P3"]
+
+# Within a priority, the build order of its series: an issue waits for the
+# open issues before it in the series its body lists after "build order:".
+[[sort]]
+by = "series"
+
+[[sort]]
+by = "number"
+`;
+
+// ---------- types ----------
+
+type SortKey =
+  | { by: "label"; labels: string[]; order: "asc" | "desc" }
+  | { by: "series"; pattern: RegExp; order: "asc" | "desc" }
+  | { by: "number" | "created" | "updated" | "milestone" | "title"; order: "asc" | "desc" };
+
+interface Rule {
+  labels: string[];
+  excludeLabels: string[];
+  sort: SortKey[];
+}
+
+interface Issue {
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  labels: { name: string }[];
+  createdAt: string;
+  updatedAt: string;
+  milestone: { title: string; dueOn: string | null } | null;
+}
+
+interface Series {
+  order: number[]; // the whole series, as listed
+  position: number; // 1-based place of this issue in it
+  openBefore: number[]; // issues before it that are still open
+}
+
+interface Ranked {
+  issue: Issue;
+  series: Series | null;
+  skipped: string | null; // why the filter skips it
+}
+
+// ---------- helpers ----------
+
+class UsageError extends Error {}
+
+const color = process.stdout.isTTY && !process.env.NO_COLOR;
+const paint = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
+const bold = paint("1");
+const dim = paint("2");
+const green = paint("32");
+const yellow = paint("33");
+
+function run(cmd: string[], opts: { allowFail?: boolean } = {}): { ok: boolean; out: string; err: string } {
+  let proc;
+  try {
+    proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  } catch {
+    throw new Error(`${cmd[0]} is not installed or not on PATH`);
+  }
+  const out = proc.stdout.toString();
+  const err = proc.stderr.toString().trim();
+  if (!proc.success && !opts.allowFail) throw new Error(`${cmd.join(" ")} failed${err ? `: ${err}` : ""}`);
+  return { ok: proc.success, out, err };
+}
+
+const lower = (s: string) => s.toLowerCase();
+const hasLabel = (issue: Issue, label: string) => issue.labels.some((l) => lower(l.name) === lower(label));
+
+// ---------- arguments ----------
+
+interface Args {
+  repo?: string;
+  next: boolean;
+  all: boolean;
+  limit?: number;
+  json: boolean;
+  config?: string;
+  printConfig: boolean;
+  init: boolean;
+}
+
+function parseArgs(argv: string[]): Args {
+  const args: Args = { next: false, all: false, json: false, printConfig: false, init: false };
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, inline] = argv[i].startsWith("--") && argv[i].includes("=") ? argv[i].split(/=(.*)/s) : [argv[i]];
+    const value = () => {
+      const v = inline ?? argv[++i];
+      if (v === undefined) throw new UsageError(`${flag} needs a value`);
+      return v;
+    };
+    switch (flag) {
+      case "-R": case "--repo": args.repo = value(); break;
+      case "-n": case "--next": args.next = true; break;
+      case "-a": case "--all": args.all = true; break;
+      case "-L": case "--limit": {
+        const n = Number(value());
+        if (!Number.isInteger(n) || n < 1) throw new UsageError("--limit needs a whole number above 0");
+        args.limit = n;
+        break;
+      }
+      case "--json": args.json = true; break;
+      case "-c": case "--config": args.config = value(); break;
+      case "--print-config": args.printConfig = true; break;
+      case "--init": args.init = true; break;
+      case "-h": case "--help": console.log(HELP); process.exit(0);
+      default: throw new UsageError(`unknown option ${argv[i]}`);
+    }
+  }
+  return args;
+}
+
+// ---------- the rule ----------
+
+const SORT_BY = ["label", "series", "number", "created", "updated", "milestone", "title"] as const;
+
+function stringList(value: unknown, where: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) {
+    throw new Error(`${where} must be a list of strings`);
+  }
+  return value as string[];
+}
+
+function parseRule(text: string, source: string): Rule {
+  let raw: any;
+  try {
+    raw = Bun.TOML.parse(text);
+  } catch (e) {
+    throw new Error(`${source}: not valid TOML: ${(e as Error).message}`);
+  }
+  const filter = raw.filter ?? {};
+  const rule: Rule = {
+    labels: stringList(filter.labels, `${source}: filter.labels`),
+    excludeLabels: stringList(filter.exclude_labels, `${source}: filter.exclude_labels`),
+    sort: [],
+  };
+  const sorts = raw.sort ?? [];
+  if (!Array.isArray(sorts)) throw new Error(`${source}: sort must be a list of [[sort]] tables`);
+  sorts.forEach((s: any, i: number) => {
+    const where = `${source}: sort #${i + 1}`;
+    if (!SORT_BY.includes(s.by)) throw new Error(`${where}: "by" must be one of ${SORT_BY.join(", ")}`);
+    const order = s.order ?? "asc";
+    if (order !== "asc" && order !== "desc") throw new Error(`${where}: "order" must be "asc" or "desc"`);
+    if (s.by === "label") {
+      const labels = stringList(s.labels, `${where}: labels`);
+      if (labels.length === 0) throw new Error(`${where}: a label sort needs "labels"`);
+      rule.sort.push({ by: "label", labels, order });
+    } else if (s.by === "series") {
+      let pattern: RegExp;
+      try {
+        pattern = new RegExp(s.pattern ?? DEFAULT_SERIES_PATTERN, "i");
+      } catch (e) {
+        throw new Error(`${where}: pattern is not a valid regex: ${(e as Error).message}`);
+      }
+      rule.sort.push({ by: "series", pattern, order });
+    } else {
+      rule.sort.push({ by: s.by, order });
+    }
+  });
+  return rule;
+}
+
+const DEFAULT_RULE: Rule = { labels: [], excludeLabels: [], sort: [{ by: "number", order: "asc" }] };
+
+function repoRoot(): string | null {
+  const r = run(["git", "rev-parse", "--show-toplevel"], { allowFail: true });
+  return r.ok ? r.out.trim() : null;
+}
+
+async function loadRule(args: Args, repo: string): Promise<{ rule: Rule; source: string }> {
+  if (args.config) {
+    const file = Bun.file(args.config);
+    if (!(await file.exists())) throw new Error(`no rule file at ${args.config}`);
+    return { rule: parseRule(await file.text(), args.config), source: args.config };
+  }
+
+  if (!args.repo) {
+    const root = repoRoot();
+    const file = root && Bun.file(`${root}/${CONFIG_PATH}`);
+    if (file && (await file.exists())) {
+      return { rule: parseRule(await file.text(), CONFIG_PATH), source: `${root}/${CONFIG_PATH}` };
+    }
+  } else {
+    const r = run(
+      ["gh", "api", `repos/${repo}/contents/${CONFIG_PATH}`, "-H", "Accept: application/vnd.github.raw"],
+      { allowFail: true },
+    );
+    if (r.ok) return { rule: parseRule(r.out, `${repo}:${CONFIG_PATH}`), source: `${repo}:${CONFIG_PATH} (default branch)` };
+    if (!/404|Not Found/i.test(r.err)) throw new Error(`could not read ${CONFIG_PATH} from ${repo}: ${r.err}`);
+  }
+
+  const userPath = `${USER_CONFIG_DIR}/${repo}.toml`;
+  const userFile = Bun.file(userPath);
+  if (await userFile.exists()) return { rule: parseRule(await userFile.text(), userPath), source: userPath };
+
+  return { rule: DEFAULT_RULE, source: "built-in default (no rule file)" };
+}
+
+function describeRule(rule: Rule): string {
+  const lines: string[] = [];
+  lines.push(`filter: ${rule.labels.length ? `has ${rule.labels.join(", ")}` : "any open issue"}` +
+    (rule.excludeLabels.length ? `; not ${rule.excludeLabels.join(", ")}` : ""));
+  rule.sort.forEach((s, i) => {
+    const dir = s.order === "desc" ? " (desc)" : "";
+    if (s.by === "label") lines.push(`sort ${i + 1}: label ${s.labels.join(" → ")} → none${dir}`);
+    else if (s.by === "series") lines.push(`sort ${i + 1}: series build order, /${s.pattern.source}/${dir}`);
+    else lines.push(`sort ${i + 1}: ${s.by}${dir}`);
+  });
+  const last = rule.sort.at(-1);
+  if (!(last?.by === "number" && last.order === "asc")) lines.push("then: number");
+  return lines.join("\n");
+}
+
+// ---------- ranking ----------
+
+function seriesOf(issue: Issue, pattern: RegExp, open: Set<number>): Series | null {
+  const m = issue.body?.match(pattern);
+  if (!m) return null;
+  const order = [...(m[1] ?? m[0]).matchAll(/#(\d+)/g)].map((x) => Number(x[1]));
+  const index = order.indexOf(issue.number);
+  if (index === -1) return null;
+  return { order, position: index + 1, openBefore: order.slice(0, index).filter((n) => open.has(n)) };
+}
+
+function skipReason(issue: Issue, rule: Rule): string | null {
+  const missing = rule.labels.filter((l) => !hasLabel(issue, l));
+  const excluded = rule.excludeLabels.filter((l) => hasLabel(issue, l));
+  const reasons = [...(missing.length ? [`not ${missing.join(", ")}`] : []), ...excluded];
+  return reasons.length ? reasons.join("; ") : null;
+}
+
+function compareBy(key: SortKey, a: Ranked, b: Ranked): number {
+  const sign = key.order === "desc" ? -1 : 1;
+  // Missing values go last whatever the order.
+  const missingLast = (x: number | null, y: number | null) =>
+    x === null && y === null ? 0 : x === null ? 1 : y === null ? -1 : sign * (x - y);
+  switch (key.by) {
+    case "label": {
+      const rank = (r: Ranked) => {
+        const i = key.labels.findIndex((l) => hasLabel(r.issue, l));
+        return i === -1 ? null : i;
+      };
+      return missingLast(rank(a), rank(b));
+    }
+    case "series":
+      return sign * ((a.series?.openBefore.length ?? 0) - (b.series?.openBefore.length ?? 0));
+    case "number":
+      return sign * (a.issue.number - b.issue.number);
+    case "created":
+      return sign * (Date.parse(a.issue.createdAt) - Date.parse(b.issue.createdAt));
+    case "updated":
+      return sign * (Date.parse(a.issue.updatedAt) - Date.parse(b.issue.updatedAt));
+    case "milestone": {
+      const due = (r: Ranked) => (r.issue.milestone?.dueOn ? Date.parse(r.issue.milestone.dueOn) : null);
+      return missingLast(due(a), due(b));
+    }
+    case "title":
+      return sign * a.issue.title.localeCompare(b.issue.title);
+  }
+}
+
+function rank(issues: Issue[], rule: Rule): Ranked[] {
+  const open = new Set(issues.map((i) => i.number));
+  const seriesKey = rule.sort.find((s) => s.by === "series") as Extract<SortKey, { by: "series" }> | undefined;
+  const ranked = issues.map((issue) => ({
+    issue,
+    series: seriesKey ? seriesOf(issue, seriesKey.pattern, open) : null,
+    skipped: skipReason(issue, rule),
+  }));
+  return ranked.sort((a, b) => {
+    for (const key of rule.sort) {
+      const c = compareBy(key, a, b);
+      if (c !== 0) return c;
+    }
+    return a.issue.number - b.issue.number;
+  });
+}
+
+// ---------- output ----------
+
+function toJson(r: Ranked, index: number | null) {
+  return {
+    rank: index,
+    number: r.issue.number,
+    title: r.issue.title,
+    url: r.issue.url,
+    labels: r.issue.labels.map((l) => l.name),
+    milestone: r.issue.milestone?.title ?? null,
+    series: r.series && { order: r.series.order, position: r.series.position, open_before: r.series.openBefore },
+    skipped: r.skipped,
+  };
+}
+
+function printTable(repo: string, source: string, rule: Rule, ready: Ranked[], total: number, skipped: Ranked[], args: Args) {
+  const shownSkipped = args.all ? skipped : [];
+  const rows = [...ready.map((r, i) => ({ r, rank: String(i + 1) })), ...shownSkipped.map((r) => ({ r, rank: "-" }))];
+  const priorityLabels = (rule.sort.find((s) => s.by === "label") as { labels: string[] } | undefined)?.labels ?? [];
+
+  const tag = (r: Ranked) => priorityLabels.find((l) => hasLabel(r.issue, l)) ?? "";
+  const seriesText = (r: Ranked) => {
+    if (!r.series) return "";
+    const waits = r.series.openBefore.length ? `, after ${r.series.openBefore.map((n) => `#${n}`).join(" ")}` : "";
+    return `series ${r.series.position}/${r.series.order.length}${waits}`;
+  };
+
+  const header =
+    `${bold(repo)} ${dim("·")} ${total} to take` + (ready.length < total ? dim(` (first ${ready.length} shown)`) : "") +
+    (skipped.length ? `, ${skipped.length} skipped${args.all ? "" : dim(" (--all to show)")}` : "");
+  console.log(header);
+  console.log(dim(`rule: ${source}`));
+  if (rows.length === 0) return;
+  console.log();
+
+  const w = {
+    rank: Math.max(...rows.map((x) => x.rank.length)),
+    num: Math.max(...rows.map((x) => String(x.r.issue.number).length)) + 1,
+    tag: Math.max(0, ...rows.map((x) => tag(x.r).length)),
+  };
+  for (const { r, rank } of rows) {
+    const num = `#${r.issue.number}`.padEnd(w.num);
+    const cols = [
+      dim(rank.padStart(w.rank)),
+      r.skipped ? dim(num) : rank === "1" ? green(bold(num)) : bold(num),
+      ...(w.tag ? [tag(r).padEnd(w.tag)] : []),
+      r.skipped ? dim(r.issue.title) : r.issue.title,
+    ];
+    const extra = [seriesText(r), r.skipped ? yellow(`skipped: ${r.skipped}`) : ""].filter(Boolean);
+    console.log(`${cols.join("  ")}${extra.length ? `  ${dim(extra.join(" · "))}` : ""}`);
+  }
+}
+
+// ---------- main ----------
+
+function resolveRepo(args: Args): string {
+  if (args.repo) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(args.repo)) throw new UsageError(`--repo must look like OWNER/NAME, got ${args.repo}`);
+    return args.repo;
+  }
+  const r = run(["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { allowFail: true });
+  if (!r.ok) throw new UsageError("not in a GitHub repo: run it inside one or pass --repo OWNER/NAME");
+  return r.out.trim();
+}
+
+async function init() {
+  const root = repoRoot();
+  if (!root) throw new UsageError("--init needs to run inside a git checkout");
+  const path = `${root}/${CONFIG_PATH}`;
+  if (await Bun.file(path).exists()) throw new Error(`${path} already exists`);
+  await Bun.write(path, STARTER);
+  console.log(`Wrote ${path}. Edit the labels to match the repo's, then commit it.`);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.init) return init();
+
+  const repo = resolveRepo(args);
+  const { rule, source } = await loadRule(args, repo);
+
+  if (args.printConfig) {
+    if (args.json) console.log(JSON.stringify({ repo, source, rule: { ...rule, sort: rule.sort.map((s) => ({ ...s, ...("pattern" in s ? { pattern: s.pattern.source } : {}) })) } }, null, 2));
+    else console.log(`${bold(repo)}\n${dim(`rule: ${source}`)}\n\n${describeRule(rule)}`);
+    return;
+  }
+
+  const fields = "number,title,url,body,labels,createdAt,updatedAt,milestone";
+  const out = run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", "5000", "--json", fields]).out;
+  const ranked = rank(JSON.parse(out) as Issue[], rule);
+  const takeable = ranked.filter((r) => !r.skipped);
+  const skipped = ranked.filter((r) => r.skipped);
+  const ready = args.limit ? takeable.slice(0, args.limit) : takeable;
+
+  if (args.next) {
+    if (ready.length === 0) {
+      if (!args.json) console.error(`No issue in ${repo} passes the filter.`);
+      else console.log("null");
+      process.exit(1);
+    }
+    console.log(args.json ? JSON.stringify(toJson(ready[0], 1)) : ready[0].issue.number);
+    return;
+  }
+
+  if (args.json) {
+    const list = [...ready.map((r, i) => toJson(r, i + 1)), ...(args.all ? skipped.map((r) => toJson(r, null)) : [])];
+    console.log(JSON.stringify({ repo, rule_source: source, issues: list }, null, 2));
+    return;
+  }
+
+  printTable(repo, source, rule, ready, takeable.length, skipped, args);
+}
+
+main().catch((e) => {
+  console.error(`issue-order: ${(e as Error).message}`);
+  if (e instanceof UsageError) console.error("Run issue-order --help for usage.");
+  process.exit(e instanceof UsageError ? 2 : 1);
+});

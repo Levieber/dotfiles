@@ -28,6 +28,7 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 | `.config/bat`, `.config/delta` | Catppuccin Mocha themes for bat and delta (git diffs). |
 | `.config/git` | Shared git config (signing, delta, aliases), global ignores and the allowed SSH signers. Your name and email stay in `~/.gitconfig` (see [Set up git](#3-set-up-git)). |
 | `.config/gh`, `.config/k9s`, `.config/ghostty` | GitHub CLI, k9s and Ghostty settings. gh's `hosts.yml` (tokens) is never committed. |
+| `bin/issue-order` | A Bun CLI that lists a GitHub repo's open issues in the order to implement them ([below](#issue-order)). Linked to `~/.local/bin`. |
 | `scripts/install-proton-pass.sh` | Installs the Proton Pass `.deb` after checking its SHA-512 (Proton has no apt repository). |
 
 ## Functions
@@ -36,6 +37,21 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 - `sg`: search the code with ripgrep, pick a match in fzf with a bat preview, and open it in Neovim at that line.
 - `wtmerge`: merge a git worktree's branch into the main checkout, then remove the worktree and delete the branch. Pick the worktree with fzf or pass its name; `-k` keeps the worktree, `-f` unlocks one that a running Claude Code session still holds.
 - `wtrm`: pick git worktrees in fzf (tab marks several, with a status and log preview) and remove them, deleting their branches once merged. Tags show which are merged, dirty, locked or missing; `-m` lists only merged ones, `-f` also removes dirty or session-locked ones, `-D` deletes unmerged branches, `-k` keeps branches, `-y` skips the confirmation.
+
+## issue-order
+
+`issue-order` lists a GitHub repo's open issues in the order to implement them, by a rule the repo keeps in `.github/issue-order.toml`. It needs `bun` and a signed-in `gh`.
+
+```sh
+issue-order                 # the order, in the current repo
+issue-order -a              # also the issues it skips, and why
+issue-order -n              # just the next issue's number, for scripts and agents
+issue-order --json          # the whole list as JSON
+issue-order -R owner/name   # another repo (reads its rule from the default branch)
+issue-order --init          # write a starter rule file in the current repo
+```
+
+The rule says which issues can be taken (labels they must have, labels they mustn't) and how to sort them: by the first of a list of labels (such as `P1`, `P2`, `P3`), by a series' build order (`build order: #21 → #22` in the body: an issue waits for the open ones before it), by number, creation, update, milestone due date or title. A repo without a rule file can have one in `~/.config/issue-order/<owner>/<name>.toml`; with none, the order is every open issue, lowest number first. `issue-order --help` has the file format.
 
 ## Setup
 
