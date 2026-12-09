@@ -24,7 +24,7 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 | `.zsh/functions.zsh` | Shell functions (below). |
 | `.zsh/wsl2fix.zsh` | Fixes WSL2 interop errors in VS Code terminals and adds Windows tools to `PATH`. |
 | `.zsh/starship.zsh`, `.config/starship.toml` | [Starship](https://starship.rs) prompt, with icons for the current distro and device. |
-| `.config/nvim` | [LazyVim](https://www.lazyvim.org) with TypeScript, ESLint, Prettier, Markdown and Copilot extras. |
+| `.config/nvim` | [LazyVim](https://www.lazyvim.org) with TypeScript, oxfmt and oxlint, Prettier and ESLint (each project's own config picks them; `<leader>cJ` switches), Tailwind, Markdown, Docker, YAML, TOML and Claude Code. Its [README](.config/nvim/README.md) is the tutorial. |
 | `.config/bat`, `.config/delta` | Catppuccin Mocha themes for bat and delta (git diffs). |
 | `.config/git` | Shared git config (signing, delta, aliases), global ignores and the allowed SSH signers. Your name and email stay in `~/.gitconfig` (see [Set up git](#3-set-up-git)). |
 | `.config/gh`, `.config/k9s`, `.config/ghostty` | GitHub CLI, k9s and Ghostty settings. gh's `hosts.yml` (tokens) is never committed. |
