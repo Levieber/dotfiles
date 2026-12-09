@@ -51,7 +51,7 @@ issue-order -R owner/name   # another repo (reads its rule from the default bran
 issue-order --init          # write a starter rule file in the current repo
 ```
 
-The rule says which issues can be taken (labels they must have, labels they mustn't) and how to sort them: by the first of a list of labels (such as `P1`, `P2`, `P3`), by a series' build order (`build order: #21 → #22` in the body: an issue waits for the open ones before it), by number, creation, update, milestone due date or title. A repo without a rule file can have one in `~/.config/issue-order/<owner>/<name>.toml`; with none, the order is every open issue, lowest number first. `issue-order --help` has the file format.
+The rule says which issues can be taken (labels they must have, labels they mustn't) and how to sort them: by the first of a list of labels (such as `P1`, `P2`, `P3`), by a series' build order (`build order: #21 → #22` in the body, one line per series), by number, creation, update, milestone due date or title. With a series key, waiting is a hard rule: an issue never comes before the open issues before it in any of its series, whatever their priority (they move up to just before it), and one that waits for an issue the filter skips (`in progress`, say) is skipped too. A repo without a rule file can have one in `~/.config/issue-order/<owner>/<name>.toml`; with none, the order is every open issue, lowest number first. `issue-order --help` has the file format.
 
 ## Setup
 
