@@ -1,0 +1,42 @@
+# lazygit. Neovim opens it with <leader>gg.
+gui:
+  # Meslo LGM Nerd Font (Ghostty) has the icons
+  nerdFontsVersion: "3"
+  # Catppuccin Mocha with blue accents, from https://github.com/catppuccin/lazygit (MIT):
+  # themes-mergable/mocha/blue.yml
+  theme:
+    activeBorderColor:
+      - "#89b4fa"
+      - bold
+    inactiveBorderColor:
+      - "#a6adc8"
+    searchingActiveBorderColor:
+      - "#f9e2af"
+    optionsTextColor:
+      - "#89b4fa"
+    selectedLineBgColor:
+      - "#313244"
+    inactiveViewSelectedLineBgColor:
+      - "#6c7086"
+    cherryPickedCommitFgColor:
+      - "#89b4fa"
+    cherryPickedCommitBgColor:
+      - "#45475a"
+    markedBaseCommitFgColor:
+      - "#89b4fa"
+    markedBaseCommitBgColor:
+      - "#f9e2af"
+    unstagedChangesColor:
+      - "#f38ba8"
+    defaultFgColor:
+      - "#cdd6f4"
+    authorColors:
+      "*": "#b4befe"
+
+git:
+  # Diffs through delta, with the Catppuccin theme and line numbers from .config/git/config.
+  # `|` cycles to git's plain diff. Clicking a line number opens that line in the editor.
+  diffRenderers:
+    - command: delta --{{colorScheme}} --paging=never --hyperlinks --hyperlinks-file-link-format="lazygit-edit://{path}:{line}"
+    - type: rawGit
+      name: plain

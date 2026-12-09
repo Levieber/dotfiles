@@ -1,1 +1,3 @@
 font-family = "Meslo LGM Nerd Font"
+# Catppuccin Mocha like the other tools; lazydocker draws with these 16 colours
+theme = "Catppuccin Mocha"
