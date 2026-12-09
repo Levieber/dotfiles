@@ -159,6 +159,7 @@ To use a Claude Code session running in another terminal instead, press any of t
 | `<leader>ca` / `<leader>cr` | Code actions / rename |
 | `<leader>co` / `<leader>cM` / `<leader>cu` | Organize imports / add missing imports / remove unused imports (TypeScript) |
 | `<leader>xx` | All diagnostics in a list |
+| `<leader>gg` | lazygit (Catppuccin, diffs through delta; `q` closes it) |
 | `<leader>gb` / `<leader>gB` | Blame the line / open the file on GitHub |
 | `<leader>p` | Yank history |
 | `<C-a>` / `<C-x>` | Increment / decrement, also `true`/`false` and dates |
