@@ -1,0 +1,39 @@
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": [
+      "mcp__scratchpad__scratchpad_search",
+      "mcp__scratchpad__scratchpad_get",
+      "mcp__scratchpad__scratchpad_create",
+      "mcp__scratchpad__scratchpad_append",
+      "mcp__scratchpad__scratchpad_update",
+      "mcp__scratchpad__scratchpad_history",
+      "mcp__scratchpad__scratchpad_diff",
+      "mcp__scratchpad__scratchpad_views",
+      "mcp__scratchpad__scratchpad_shares",
+      "mcp__scratchpad__scratchpad_trash",
+      "Bash(pad ls:*)",
+      "Bash(pad show:*)",
+      "Bash(pad history:*)",
+      "Bash(pad diff:*)",
+      "Bash(pad tags)",
+      "Bash(pad shares)",
+      "Bash(pad trash)",
+      "Bash(pad status)"
+    ]
+  },
+  "worktree": {
+    "baseRef": "fresh"
+  },
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "high"
+    }
+  },
+  "autoMemoryEnabled": false,
+  "theme": "auto",
+  "editorMode": "normal",
+  "env": {
+    "PAD_AUTHOR": "claude-code"
+  }
+}

@@ -19,3 +19,15 @@
 "~/.config/k9s/config.yaml" = {}
 "~/.config/k9s/aliases.yaml" = {}
 "~/.config/gh/config.yml" = {}
+"~/.config/lazygit/config.yml" = {}
+"~/.config/lazydocker/config.yml" = {}
+"~/.config/k9s/skins" = {}
+# Agents: these folders also hold credentials, history and sessions, so only these files come
+# from the repo. Every agent reads the same instructions; the scratchpad installer writes its
+# block into them through the links.
+"~/.claude/settings.json" = { source = "~/dotfiles/agents/claude/settings.json" }
+"~/.claude/CLAUDE.md" = { source = "~/dotfiles/agents/instructions.md" }
+"~/.gemini/GEMINI.md" = { source = "~/dotfiles/agents/instructions.md" }
+# A copy, not a link: ssh refuses a config that others can write, and a link has the repo file's
+# mode, which a clone with umask 002 makes 664. `mise dot add ~/.ssh/config` copies edits back.
+"~/.ssh/config" = { mode = "copy", permissions = "600" }

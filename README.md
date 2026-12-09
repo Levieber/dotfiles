@@ -10,7 +10,7 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 
 | Path | What it does |
 | --- | --- |
-| `.config/mise/config.toml` | mise settings and tools: Node (LTS), Bun, pnpm, Python, uv, and the CLI tools (bat, delta, eza, fzf, gh, Neovim, ripgrep, Starship, zoxide, awscli, k9s, kubectl, just, hyperfine, lazydocker, railway). |
+| `.config/mise/config.toml` | mise settings and tools: Node (LTS), Bun, pnpm, Python, uv, and the CLI tools (bat, delta, eza, fzf, gh, Neovim, ripgrep, Starship, zoxide, awscli, k9s, kubectl, just, hyperfine, lazygit, lazydocker, railway). |
 | `.config/mise/conf.d/dotfiles.toml` | The files mise links into `$HOME`, as relative symlinks into `~/dotfiles`. |
 | `.config/mise/conf.d/packages.toml` | System packages for every machine: apt repositories (mise, Claude Code, Docker) and packages on Linux, Homebrew packages on macOS, and zsh as the login shell. |
 | `.config/mise/config.desktop.toml` | The `desktop` environment for Linux desktops (not WSL): Ghostty, VS Code, Chrome, snaps and Proton Pass. |
@@ -27,7 +27,10 @@ Based on an earlier version of dotfiles from [arthur404dev](https://github.com/a
 | `.config/nvim` | [LazyVim](https://www.lazyvim.org) with TypeScript, oxfmt and oxlint, Prettier and ESLint (each project's own config picks them; `<leader>cJ` switches), Tailwind, Markdown, Docker, YAML, TOML and Claude Code. Its [README](.config/nvim/README.md) is the tutorial. |
 | `.config/bat`, `.config/delta` | Catppuccin Mocha themes for bat and delta (git diffs). |
 | `.config/git` | Shared git config (signing, delta, aliases), global ignores and the allowed SSH signers. Your name and email stay in `~/.gitconfig` (see [Set up git](#3-set-up-git)). |
-| `.config/gh`, `.config/k9s`, `.config/ghostty` | GitHub CLI, k9s and Ghostty settings. gh's `hosts.yml` (tokens) is never committed. |
+| `.config/gh`, `.config/k9s`, `.config/ghostty` | GitHub CLI, k9s and Ghostty settings, with Catppuccin Mocha in k9s (`skins/`) and Ghostty. gh's `hosts.yml` (tokens) is never committed. |
+| `.config/lazygit`, `.config/lazydocker` | lazygit (Catppuccin Mocha, diffs through delta, Nerd Font icons) and lazydocker (Catppuccin through the terminal's colours). |
+| `agents/` | Settings and instructions for coding agents: `claude/settings.json` becomes `~/.claude/settings.json`, and `instructions.md` becomes both `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` (Antigravity), so every agent reads the same rules. The rest of those folders (credentials, history, sessions) stays out of the repo. |
+| `.ssh/config` | SSH settings: the agent and the GitHub key. Copied into place (not linked) with mode 600, because ssh refuses a config that others can write. Keys never go in the repo. |
 | `bin/issue-order` | A Bun CLI that lists a GitHub repo's open issues in the order to implement them ([below](#issue-order)). Linked to `~/.local/bin`. |
 | `scripts/install-proton-pass.sh` | Installs the Proton Pass `.deb` after checking its SHA-512 (Proton has no apt repository). |
 
@@ -94,6 +97,8 @@ Run `mise bootstrap` again any time: it only changes what differs from the confi
 
 - `mise bootstrap status --missing` lists what isn't set up yet.
 - `mise dot status` shows the links; `mise dot diff` shows what `mise dot apply` would change.
+- On a machine that already has a file the repo now provides (such as `~/.claude/settings.json`), `mise dot apply` stops rather than overwrite it. Check the difference with `mise dot diff`, then replace it with `mise dot apply --force`.
+- `~/.ssh/config` is a copy: after editing it, `mise dot add ~/.ssh/config` copies it back to the repo.
 - `mise upgrade` updates the CLI tools; apt updates mise, Claude Code and the system packages.
 - Proton Pass updates stay manual: quit it from the tray, then run `scripts/install-proton-pass.sh`.
 

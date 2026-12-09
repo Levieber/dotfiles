@@ -1,0 +1,13 @@
+# lazydocker only takes the 16 terminal colours, not hex codes, so these follow the terminal's
+# palette: Catppuccin Mocha in Ghostty (.config/ghostty), where black is its surface grey.
+gui:
+  theme:
+    activeBorderColor:
+      - blue
+      - bold
+    inactiveBorderColor:
+      - default
+    selectedLineBgColor:
+      - black
+    optionsTextColor:
+      - blue
