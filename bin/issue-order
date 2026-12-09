@@ -42,13 +42,17 @@ Rule file (TOML):
 
   [[sort]]
   by = "series"                  # build order: an issue waits for the open issues
-  pattern = "build order:(.*)"   # before it in its series (the #N its body's first
-                                 # match lists, in order); optional, this is the default
+  pattern = "build order:(.*)"   # before it in each series its body lists (the #N of
+                                 # every match, in order); optional, this is the default
   [[sort]]
   by = "number"                  # also "created", "updated", "milestone" (due date)
   order = "asc"                  # or "desc"; "title" sorts alphabetically
 
 The lowest number always breaks the last tie. Labels match case-insensitively.
+
+With a series key, waiting is a hard rule, whatever the other keys say: an issue
+never comes before the open issues it waits for, which move up to just before it,
+and one that waits for an issue the filter skips is skipped too.
 `;
 
 const STARTER = `# Order in which to implement this repo's open issues, read by issue-order.
@@ -65,8 +69,8 @@ exclude_labels = ["in progress", "needs-decision", "blocked"]
 by = "label"
 labels = ["P1", "P2", "P3"]
 
-# Within a priority, the build order of its series: an issue waits for the
-# open issues before it in the series its body lists after "build order:".
+# Build order: an issue waits for the open issues before it in each series its
+# body lists after "build order:" (one line per series), whatever their priority.
 [[sort]]
 by = "series"
 
@@ -106,7 +110,9 @@ interface Series {
 
 interface Ranked {
   issue: Issue;
-  series: Series | null;
+  series: Series[]; // every series that lists it
+  waitsFor: number[]; // the open issues before it in any of them
+  neededBy: number | null; // the issue it moved up for, when it did
   skipped: string | null; // why the filter skips it
 }
 
@@ -284,13 +290,15 @@ function describeRule(rule: Rule): string {
 
 // ---------- ranking ----------
 
-function seriesOf(issue: Issue, pattern: RegExp, open: Set<number>): Series | null {
-  const m = issue.body?.match(pattern);
-  if (!m) return null;
-  const order = [...(m[1] ?? m[0]).matchAll(/#(\d+)/g)].map((x) => Number(x[1]));
-  const index = order.indexOf(issue.number);
-  if (index === -1) return null;
-  return { order, position: index + 1, openBefore: order.slice(0, index).filter((n) => open.has(n)) };
+// Every match counts, so an issue can sit in several series (one line each).
+function seriesOf(issue: Issue, pattern: RegExp, open: Set<number>): Series[] {
+  const every = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+  return [...(issue.body ?? "").matchAll(every)].flatMap((m) => {
+    const order = [...(m[1] ?? m[0]).matchAll(/#(\d+)/g)].map((x) => Number(x[1]));
+    const index = order.indexOf(issue.number);
+    if (index === -1) return [];
+    return [{ order, position: index + 1, openBefore: order.slice(0, index).filter((n) => open.has(n)) }];
+  });
 }
 
 function skipReason(issue: Issue, rule: Rule): string | null {
@@ -314,7 +322,7 @@ function compareBy(key: SortKey, a: Ranked, b: Ranked): number {
       return missingLast(rank(a), rank(b));
     }
     case "series":
-      return sign * ((a.series?.openBefore.length ?? 0) - (b.series?.openBefore.length ?? 0));
+      return sign * (a.waitsFor.length - b.waitsFor.length);
     case "number":
       return sign * (a.issue.number - b.issue.number);
     case "created":
@@ -333,18 +341,53 @@ function compareBy(key: SortKey, a: Ranked, b: Ranked): number {
 function rank(issues: Issue[], rule: Rule): Ranked[] {
   const open = new Set(issues.map((i) => i.number));
   const seriesKey = rule.sort.find((s) => s.by === "series") as Extract<SortKey, { by: "series" }> | undefined;
-  const ranked = issues.map((issue) => ({
-    issue,
-    series: seriesKey ? seriesOf(issue, seriesKey.pattern, open) : null,
-    skipped: skipReason(issue, rule),
-  }));
-  return ranked.sort((a, b) => {
+  const ranked: Ranked[] = issues.map((issue) => {
+    const series = seriesKey ? seriesOf(issue, seriesKey.pattern, open) : [];
+    const waitsFor = [...new Set(series.flatMap((s) => s.openBefore))];
+    return { issue, series, waitsFor, neededBy: null, skipped: skipReason(issue, rule) };
+  });
+  ranked.sort((a, b) => {
     for (const key of rule.sort) {
       const c = compareBy(key, a, b);
       if (c !== 0) return c;
     }
     return a.issue.number - b.issue.number;
   });
+  return seriesKey ? honourWaits(ranked) : ranked;
+}
+
+// Sorting alone only ranks a waiting issue lower, so a P1 that waits for a P3 would
+// still come first. Here an issue that waits for one the filter skips is skipped too,
+// and the rest come right after what they wait for, which moves up to meet them.
+function honourWaits(sorted: Ranked[]): Ranked[] {
+  const byNumber = new Map(sorted.map((r) => [r.issue.number, r]));
+  // Until nothing changes, as skipping runs down a chain: #c waits for #b, which waits for skipped #a.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const r of sorted) {
+      const stuck = r.skipped ? [] : r.waitsFor.filter((n) => byNumber.get(n)?.skipped);
+      if (stuck.length) {
+        r.skipped = `waits for ${stuck.map((n) => `#${n}`).join(" ")}`;
+        changed = true;
+      }
+    }
+  }
+
+  const out: Ranked[] = [];
+  const placed = new Set<number>();
+  const visiting = new Set<number>(); // two series that order the same issues both ways: a cycle, broken here
+  const place = (r: Ranked, neededBy: number | null) => {
+    const n = r.issue.number;
+    if (placed.has(n) || visiting.has(n)) return;
+    visiting.add(n);
+    for (const w of sorted) if (r.waitsFor.includes(w.issue.number)) place(w, n);
+    visiting.delete(n);
+    placed.add(n);
+    r.neededBy = neededBy;
+    out.push(r);
+  };
+  for (const r of sorted) place(r, null);
+  return out;
 }
 
 // ---------- output ----------
@@ -357,7 +400,9 @@ function toJson(r: Ranked, index: number | null) {
     url: r.issue.url,
     labels: r.issue.labels.map((l) => l.name),
     milestone: r.issue.milestone?.title ?? null,
-    series: r.series && { order: r.series.order, position: r.series.position, open_before: r.series.openBefore },
+    series: r.series.map((s) => ({ order: s.order, position: s.position, open_before: s.openBefore })),
+    waits_for: r.waitsFor,
+    needed_by: r.neededBy,
     skipped: r.skipped,
   };
 }
@@ -369,9 +414,11 @@ function printTable(repo: string, source: string, rule: Rule, ready: Ranked[], t
 
   const tag = (r: Ranked) => priorityLabels.find((l) => hasLabel(r.issue, l)) ?? "";
   const seriesText = (r: Ranked) => {
-    if (!r.series) return "";
-    const waits = r.series.openBefore.length ? `, after ${r.series.openBefore.map((n) => `#${n}`).join(" ")}` : "";
-    return `series ${r.series.position}/${r.series.order.length}${waits}`;
+    if (r.series.length === 0) return "";
+    const places = r.series.map((s) => `${s.position}/${s.order.length}`).join(" + ");
+    const waits = r.waitsFor.length ? `, after ${r.waitsFor.map((n) => `#${n}`).join(" ")}` : "";
+    const needed = r.neededBy ? `, needed by #${r.neededBy}` : "";
+    return `series ${places}${waits}${needed}`;
   };
 
   const header =
