@@ -45,7 +45,11 @@ Rule file (TOML):
   pattern = "build order:(.*)"   # before it in each series its body lists (the #N of
                                  # every match, in order); optional, this is the default
   [[sort]]
-  by = "number"                  # also "created", "updated", "milestone" (due date)
+  by = "milestone"               # an issue with no milestone comes after
+  order_by = "title"             # or "due" (the default): the earliest due date first.
+                                 # "title" reads numbers as numbers: "2 · B" before "10 · A"
+  [[sort]]
+  by = "number"                  # also "created", "updated"
   order = "asc"                  # or "desc"; "title" sorts alphabetically
 
 The lowest number always breaks the last tie. Labels match case-insensitively.
@@ -83,7 +87,8 @@ by = "number"
 type SortKey =
   | { by: "label"; labels: string[]; order: "asc" | "desc" }
   | { by: "series"; pattern: RegExp; order: "asc" | "desc" }
-  | { by: "number" | "created" | "updated" | "milestone" | "title"; order: "asc" | "desc" };
+  | { by: "milestone"; orderBy: "due" | "title"; order: "asc" | "desc" }
+  | { by: "number" | "created" | "updated" | "title"; order: "asc" | "desc" };
 
 interface Rule {
   labels: string[];
@@ -230,6 +235,10 @@ function parseRule(text: string, source: string): Rule {
         throw new Error(`${where}: pattern is not a valid regex: ${(e as Error).message}`);
       }
       rule.sort.push({ by: "series", pattern, order });
+    } else if (s.by === "milestone") {
+      const orderBy = s.order_by ?? "due";
+      if (orderBy !== "due" && orderBy !== "title") throw new Error(`${where}: "order_by" must be "due" or "title"`);
+      rule.sort.push({ by: "milestone", orderBy, order });
     } else {
       rule.sort.push({ by: s.by, order });
     }
@@ -281,6 +290,7 @@ function describeRule(rule: Rule): string {
     const dir = s.order === "desc" ? " (desc)" : "";
     if (s.by === "label") lines.push(`sort ${i + 1}: label ${s.labels.join(" → ")} → none${dir}`);
     else if (s.by === "series") lines.push(`sort ${i + 1}: series build order, /${s.pattern.source}/${dir}`);
+    else if (s.by === "milestone") lines.push(`sort ${i + 1}: milestone ${s.orderBy === "due" ? "due date" : "title"} → none${dir}`);
     else lines.push(`sort ${i + 1}: ${s.by}${dir}`);
   });
   const last = rule.sort.at(-1);
@@ -330,6 +340,12 @@ function compareBy(key: SortKey, a: Ranked, b: Ranked): number {
     case "updated":
       return sign * (Date.parse(a.issue.updatedAt) - Date.parse(b.issue.updatedAt));
     case "milestone": {
+      if (key.orderBy === "title") {
+        const x = a.issue.milestone?.title;
+        const y = b.issue.milestone?.title;
+        if (x === undefined || y === undefined) return Number(x === undefined) - Number(y === undefined);
+        return sign * x.localeCompare(y, undefined, { numeric: true });
+      }
       const due = (r: Ranked) => (r.issue.milestone?.dueOn ? Date.parse(r.issue.milestone.dueOn) : null);
       return missingLast(due(a), due(b));
     }
